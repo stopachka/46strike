@@ -1,13 +1,13 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import * as THREE from "three";
 import { db } from "@/lib/db";
+import type { MapData } from "@/lib/mapData";
 
 // ---------------------------------------------------------------------------
 // Constants
 // ---------------------------------------------------------------------------
-const ARENA_HALF = 30;
 const WALL_HEIGHT = 5;
 const WALL_THICKNESS = 0.5;
 const PLAYER_HEIGHT = 1.6;
@@ -30,12 +30,20 @@ const PLAYER_COLORS = [
 function randRange(a: number, b: number) {
   return Math.random() * (b - a) + a;
 }
-function randomSpawn(): THREE.Vector3 {
-  return new THREE.Vector3(
-    randRange(-ARENA_HALF + 4, ARENA_HALF - 4),
-    0,
-    randRange(-ARENA_HALF + 4, ARENA_HALF - 4)
-  );
+function randomSpawn(
+  arenaSize: number,
+  collidables?: THREE.Box3[]
+): THREE.Vector3 {
+  const half = arenaSize / 2;
+  for (let i = 0; i < 100; i++) {
+    const x = randRange(-half + 4, half - 4);
+    const z = randRange(-half + 4, half - 4);
+    if (!collidables || !collidesAt(x, z, collidables)) {
+      return new THREE.Vector3(x, 0, z);
+    }
+  }
+  // Fallback: return center (should always be clear on well-designed maps)
+  return new THREE.Vector3(0, 0, 0);
 }
 
 // ---------------------------------------------------------------------------
@@ -205,8 +213,9 @@ function refreshHPBar(
   c.fillRect(0, 0, 64, 8);
   c.fillStyle = pct > 0.5 ? "#4f4" : pct > 0.25 ? "#ff0" : "#f44";
   c.fillRect(0, 0, Math.round(64 * pct), 8);
-  ((sprite.material as THREE.SpriteMaterial).map as THREE.CanvasTexture).needsUpdate =
-    true;
+  (
+    (sprite.material as THREE.SpriteMaterial).map as THREE.CanvasTexture
+  ).needsUpdate = true;
 }
 
 function createNameSprite(name: string): THREE.Sprite {
@@ -231,21 +240,47 @@ function createNameSprite(name: string): THREE.Sprite {
 }
 
 // ---------------------------------------------------------------------------
-// Arena
+// Arena (parameterized by MapData)
 // ---------------------------------------------------------------------------
-function buildArena(scene: THREE.Scene, collidables: THREE.Box3[]) {
-  const floorGeo = new THREE.PlaneGeometry(ARENA_HALF * 2, ARENA_HALF * 2);
-  const floorMat = new THREE.MeshStandardMaterial({ color: 0x556655 });
+function buildArena(
+  scene: THREE.Scene,
+  collidables: THREE.Box3[],
+  mapData: MapData
+) {
+  const arenaHalf = mapData.arenaSize / 2;
+
+  // Floor
+  const floorGeo = new THREE.PlaneGeometry(
+    mapData.arenaSize,
+    mapData.arenaSize
+  );
+  const floorMat = new THREE.MeshStandardMaterial({
+    color: mapData.floorColor,
+  });
   const floor = new THREE.Mesh(floorGeo, floorMat);
   floor.rotation.x = -Math.PI / 2;
   floor.receiveShadow = true;
   scene.add(floor);
-  const grid = new THREE.GridHelper(ARENA_HALF * 2, 30, 0x445544, 0x445544);
+
+  const gridColor = (mapData.floorColor & 0xfefefe) >> 1; // darken
+  const grid = new THREE.GridHelper(
+    mapData.arenaSize,
+    Math.round(mapData.arenaSize / 2),
+    gridColor,
+    gridColor
+  );
   grid.position.y = 0.01;
   scene.add(grid);
 
-  const wallMat = new THREE.MeshStandardMaterial({ color: 0xc4a870 });
-  function addWall(x: number, z: number, w: number, d: number, h = WALL_HEIGHT) {
+  // Walls
+  const wallMat = new THREE.MeshStandardMaterial({ color: mapData.wallColor });
+  function addWall(
+    x: number,
+    z: number,
+    w: number,
+    d: number,
+    h = WALL_HEIGHT
+  ) {
     const m = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), wallMat);
     m.position.set(x, h / 2, z);
     m.castShadow = true;
@@ -253,16 +288,22 @@ function buildArena(scene: THREE.Scene, collidables: THREE.Box3[]) {
     scene.add(m);
     collidables.push(new THREE.Box3().setFromObject(m));
   }
-  addWall(0, -ARENA_HALF, ARENA_HALF * 2, WALL_THICKNESS);
-  addWall(0, ARENA_HALF, ARENA_HALF * 2, WALL_THICKNESS);
-  addWall(-ARENA_HALF, 0, WALL_THICKNESS, ARENA_HALF * 2);
-  addWall(ARENA_HALF, 0, WALL_THICKNESS, ARENA_HALF * 2);
-  addWall(-8, -8, 10, WALL_THICKNESS);
-  addWall(8, 8, 10, WALL_THICKNESS);
-  addWall(0, -16, WALL_THICKNESS, 8);
-  addWall(0, 16, WALL_THICKNESS, 8);
 
-  const crateMat = new THREE.MeshStandardMaterial({ color: 0x8b6914 });
+  // Boundary walls
+  addWall(0, -arenaHalf, mapData.arenaSize, WALL_THICKNESS);
+  addWall(0, arenaHalf, mapData.arenaSize, WALL_THICKNESS);
+  addWall(-arenaHalf, 0, WALL_THICKNESS, mapData.arenaSize);
+  addWall(arenaHalf, 0, WALL_THICKNESS, mapData.arenaSize);
+
+  // Map-specific walls
+  for (const w of mapData.walls) {
+    addWall(w.x, w.z, w.w, w.d, w.h ?? WALL_HEIGHT);
+  }
+
+  // Crates
+  const crateMat = new THREE.MeshStandardMaterial({
+    color: mapData.crateColor,
+  });
   function addCrate(x: number, z: number, s = 1.5) {
     const m = new THREE.Mesh(new THREE.BoxGeometry(s, s, s), crateMat);
     m.position.set(x, s / 2, z);
@@ -271,16 +312,25 @@ function buildArena(scene: THREE.Scene, collidables: THREE.Box3[]) {
     scene.add(m);
     collidables.push(new THREE.Box3().setFromObject(m));
   }
-  addCrate(-15, -15, 2);
-  addCrate(15, -15, 2);
-  addCrate(-15, 15, 2);
-  addCrate(15, 15, 2);
-  addCrate(-5, 3, 1.5);
-  addCrate(5, -3, 1.5);
-  addCrate(10, -10, 1.8);
-  addCrate(-10, 10, 1.8);
-  addCrate(-20, 0, 2);
-  addCrate(20, 0, 2);
+  for (const c of mapData.crates) {
+    addCrate(c.x, c.z, c.s ?? 1.5);
+  }
+
+  // Platforms (flat collidable boxes)
+  const platMat = new THREE.MeshStandardMaterial({
+    color: ((mapData.wallColor & 0xfefefe) >> 1) + 0x222222,
+  });
+  for (const p of mapData.platforms) {
+    const m = new THREE.Mesh(
+      new THREE.BoxGeometry(p.w, p.h, p.d),
+      platMat
+    );
+    m.position.set(p.x, p.h / 2, p.z);
+    m.castShadow = true;
+    m.receiveShadow = true;
+    scene.add(m);
+    collidables.push(new THREE.Box3().setFromObject(m));
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -326,7 +376,13 @@ function createPlayerModel(
   }
 
   // Head
-  const headMesh = p(new THREE.BoxGeometry(0.32, 0.36, 0.32), mask, 0, 1.7, 0);
+  const headMesh = p(
+    new THREE.BoxGeometry(0.32, 0.36, 0.32),
+    mask,
+    0,
+    1.7,
+    0
+  );
   p(new THREE.BoxGeometry(0.24, 0.1, 0.02), skin, 0, 1.72, 0.16);
   const eye = new THREE.MeshStandardMaterial({ color: 0xffffff });
   p(new THREE.BoxGeometry(0.06, 0.05, 0.02), eye, -0.07, 1.73, 0.17);
@@ -418,10 +474,31 @@ function createGun(camera: THREE.PerspectiveCamera): THREE.Group {
   const gun = new THREE.Group();
   const bk = new THREE.MeshStandardMaterial({ color: 0x1a1a1a });
   const dg = new THREE.MeshStandardMaterial({ color: 0x2d2d2d });
-  const gm = new THREE.MeshStandardMaterial({ color: 0x3a3a3a, metalness: 0.7, roughness: 0.3 });
-  const ac = new THREE.MeshStandardMaterial({ color: 0x555555, metalness: 0.5, roughness: 0.4 });
-  const or = new THREE.MeshStandardMaterial({ color: 0xff6600, emissive: 0xff3300, emissiveIntensity: 0.15 });
-  function p(g: THREE.BoxGeometry, m: THREE.Material, x: number, y: number, z: number, rx = 0, ry = 0, rz = 0) {
+  const gm = new THREE.MeshStandardMaterial({
+    color: 0x3a3a3a,
+    metalness: 0.7,
+    roughness: 0.3,
+  });
+  const ac = new THREE.MeshStandardMaterial({
+    color: 0x555555,
+    metalness: 0.5,
+    roughness: 0.4,
+  });
+  const or_ = new THREE.MeshStandardMaterial({
+    color: 0xff6600,
+    emissive: 0xff3300,
+    emissiveIntensity: 0.15,
+  });
+  function p(
+    g: THREE.BoxGeometry,
+    m: THREE.Material,
+    x: number,
+    y: number,
+    z: number,
+    rx = 0,
+    ry = 0,
+    rz = 0
+  ) {
     const mesh = new THREE.Mesh(g, m);
     mesh.position.set(x, y, z);
     if (rx || ry || rz) mesh.rotation.set(rx, ry, rz);
@@ -429,7 +506,14 @@ function createGun(camera: THREE.PerspectiveCamera): THREE.Group {
   }
   p(new THREE.BoxGeometry(0.05, 0.065, 0.22), gm, 0, 0, 0);
   p(new THREE.BoxGeometry(0.035, 0.012, 0.24), ac, 0, 0.038, -0.01);
-  for (let i = 0; i < 7; i++) p(new THREE.BoxGeometry(0.037, 0.006, 0.008), dg, 0, 0.047, -0.1 + i * 0.032);
+  for (let i = 0; i < 7; i++)
+    p(
+      new THREE.BoxGeometry(0.037, 0.006, 0.008),
+      dg,
+      0,
+      0.047,
+      -0.1 + i * 0.032
+    );
   p(new THREE.BoxGeometry(0.01, 0.03, 0.05), dg, 0.026, 0.005, 0.02);
   p(new THREE.BoxGeometry(0.03, 0.03, 0.32), gm, 0, 0.01, -0.27);
   p(new THREE.BoxGeometry(0.048, 0.05, 0.18), dg, 0, 0.005, -0.2);
@@ -444,25 +528,125 @@ function createGun(camera: THREE.PerspectiveCamera): THREE.Group {
   p(new THREE.BoxGeometry(0.008, 0.03, 0.008), bk, 0, 0.048, -0.35);
   p(new THREE.BoxGeometry(0.025, 0.008, 0.015), bk, 0, 0.035, -0.35);
   p(new THREE.BoxGeometry(0.04, 0.04, 0.06), dg, 0, 0.06, 0.02);
-  p(new THREE.BoxGeometry(0.03, 0.025, 0.003), new THREE.MeshStandardMaterial({ color: 0x003322, transparent: true, opacity: 0.4 }), 0, 0.062, -0.007);
-  p(new THREE.BoxGeometry(0.004, 0.004, 0.002), or, 0, 0.062, -0.008);
-  p(new THREE.BoxGeometry(0.035, 0.12, 0.04), dg, 0, -0.085, 0.06, 0.2, 0, 0);
-  p(new THREE.BoxGeometry(0.038, 0.012, 0.043), ac, 0, -0.14, 0.075, 0.2, 0, 0);
+  p(
+    new THREE.BoxGeometry(0.03, 0.025, 0.003),
+    new THREE.MeshStandardMaterial({
+      color: 0x003322,
+      transparent: true,
+      opacity: 0.4,
+    }),
+    0,
+    0.062,
+    -0.007
+  );
+  p(new THREE.BoxGeometry(0.004, 0.004, 0.002), or_, 0, 0.062, -0.008);
+  p(
+    new THREE.BoxGeometry(0.035, 0.12, 0.04),
+    dg,
+    0,
+    -0.085,
+    0.06,
+    0.2,
+    0,
+    0
+  );
+  p(
+    new THREE.BoxGeometry(0.038, 0.012, 0.043),
+    ac,
+    0,
+    -0.14,
+    0.075,
+    0.2,
+    0,
+    0
+  );
   p(new THREE.BoxGeometry(0.015, 0.015, 0.008), bk, 0.03, -0.02, 0.04);
-  p(new THREE.BoxGeometry(0.035, 0.09, 0.04), bk, 0, -0.07, 0.1, 0.25, 0, 0);
-  p(new THREE.BoxGeometry(0.037, 0.008, 0.042), dg, 0, -0.05, 0.095, 0.25, 0, 0);
-  p(new THREE.BoxGeometry(0.037, 0.008, 0.042), dg, 0, -0.07, 0.1, 0.25, 0, 0);
-  p(new THREE.BoxGeometry(0.037, 0.008, 0.042), dg, 0, -0.09, 0.105, 0.25, 0, 0);
-  p(new THREE.BoxGeometry(0.038, 0.015, 0.05), ac, 0, -0.115, 0.115, 0.25, 0, 0);
+  p(
+    new THREE.BoxGeometry(0.035, 0.09, 0.04),
+    bk,
+    0,
+    -0.07,
+    0.1,
+    0.25,
+    0,
+    0
+  );
+  p(
+    new THREE.BoxGeometry(0.037, 0.008, 0.042),
+    dg,
+    0,
+    -0.05,
+    0.095,
+    0.25,
+    0,
+    0
+  );
+  p(
+    new THREE.BoxGeometry(0.037, 0.008, 0.042),
+    dg,
+    0,
+    -0.07,
+    0.1,
+    0.25,
+    0,
+    0
+  );
+  p(
+    new THREE.BoxGeometry(0.037, 0.008, 0.042),
+    dg,
+    0,
+    -0.09,
+    0.105,
+    0.25,
+    0,
+    0
+  );
+  p(
+    new THREE.BoxGeometry(0.038, 0.015, 0.05),
+    ac,
+    0,
+    -0.115,
+    0.115,
+    0.25,
+    0,
+    0
+  );
   p(new THREE.BoxGeometry(0.03, 0.006, 0.06), bk, 0, -0.04, 0.06);
   p(new THREE.BoxGeometry(0.006, 0.03, 0.006), bk, 0, -0.025, 0.03);
-  p(new THREE.BoxGeometry(0.006, 0.02, 0.008), ac, 0, -0.02, 0.05, 0.3, 0, 0);
+  p(
+    new THREE.BoxGeometry(0.006, 0.02, 0.008),
+    ac,
+    0,
+    -0.02,
+    0.05,
+    0.3,
+    0,
+    0
+  );
   p(new THREE.BoxGeometry(0.032, 0.035, 0.14), dg, 0, 0.005, 0.18);
   p(new THREE.BoxGeometry(0.04, 0.07, 0.1), bk, 0, 0, 0.3);
   p(new THREE.BoxGeometry(0.042, 0.075, 0.01), ac, 0, 0, 0.355);
   p(new THREE.BoxGeometry(0.035, 0.02, 0.07), dg, 0, 0.04, 0.28);
-  p(new THREE.BoxGeometry(0.022, 0.045, 0.025), bk, 0, -0.05, -0.18, 0.15, 0, 0);
-  p(new THREE.BoxGeometry(0.026, 0.015, 0.028), ac, 0, -0.07, -0.177, 0.15, 0, 0);
+  p(
+    new THREE.BoxGeometry(0.022, 0.045, 0.025),
+    bk,
+    0,
+    -0.05,
+    -0.18,
+    0.15,
+    0,
+    0
+  );
+  p(
+    new THREE.BoxGeometry(0.026, 0.015, 0.028),
+    ac,
+    0,
+    -0.07,
+    -0.177,
+    0.15,
+    0,
+    0
+  );
   p(new THREE.BoxGeometry(0.01, 0.015, 0.01), ac, -0.028, -0.01, 0.08);
   gun.position.set(0.22, -0.2, -0.38);
   camera.add(gun);
@@ -502,7 +686,9 @@ function restoreModel(e: Explodable) {
   for (let i = 0; i < e.allMeshes.length; i++) {
     e.allMeshes[i].position.copy(e.originalPositions[i]);
     e.allMeshes[i].rotation.copy(e.originalRotations[i]);
-    (e.allMeshes[i].material as THREE.MeshStandardMaterial).emissiveIntensity = 0;
+    (
+      e.allMeshes[i].material as THREE.MeshStandardMaterial
+    ).emissiveIntensity = 0;
   }
 }
 function tickExplosion(e: Explodable, dt: number) {
@@ -545,18 +731,211 @@ interface RemotePlayer extends PlayerModel, Explodable {
 }
 
 // ===========================================================================
-// Main Game Component
+// Mini Map Preview (canvas-based top-down view for map cards)
 // ===========================================================================
-export default function Game() {
+function MiniMapPreview({ mapData }: { mapData: MapData }) {
+  const canvasRef = useRef<HTMLCanvasElement>(null);
+
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    const ctx = canvas.getContext("2d")!;
+    const w = canvas.width;
+    const h = canvas.height;
+    const half = mapData.arenaSize / 2;
+    const scale = w / mapData.arenaSize;
+
+    function toX(x: number) {
+      return (x + half) * scale;
+    }
+    function toZ(z: number) {
+      return (z + half) * scale;
+    }
+
+    // Background (floor)
+    ctx.fillStyle = `#${mapData.floorColor.toString(16).padStart(6, "0")}`;
+    ctx.fillRect(0, 0, w, h);
+
+    // Grid lines
+    ctx.strokeStyle = "rgba(255,255,255,0.06)";
+    ctx.lineWidth = 0.5;
+    const step = mapData.arenaSize / 10;
+    for (let i = 0; i <= 10; i++) {
+      const pos = i * step * scale;
+      ctx.beginPath();
+      ctx.moveTo(pos, 0);
+      ctx.lineTo(pos, h);
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.moveTo(0, pos);
+      ctx.lineTo(w, pos);
+      ctx.stroke();
+    }
+
+    // Boundary walls
+    ctx.strokeStyle = `#${mapData.wallColor.toString(16).padStart(6, "0")}`;
+    ctx.lineWidth = 2;
+    ctx.strokeRect(1, 1, w - 2, h - 2);
+
+    // Walls
+    ctx.fillStyle = `#${mapData.wallColor.toString(16).padStart(6, "0")}`;
+    for (const wall of mapData.walls) {
+      const wx = toX(wall.x) - (wall.w * scale) / 2;
+      const wz = toZ(wall.z) - (wall.d * scale) / 2;
+      ctx.fillRect(wx, wz, wall.w * scale, wall.d * scale);
+    }
+
+    // Platforms
+    ctx.fillStyle = "rgba(255,255,255,0.15)";
+    for (const plat of mapData.platforms) {
+      const px = toX(plat.x) - (plat.w * scale) / 2;
+      const pz = toZ(plat.z) - (plat.d * scale) / 2;
+      ctx.fillRect(px, pz, plat.w * scale, plat.d * scale);
+    }
+
+    // Crates
+    ctx.fillStyle = `#${mapData.crateColor.toString(16).padStart(6, "0")}`;
+    for (const crate of mapData.crates) {
+      const s = (crate.s ?? 1.5) * scale;
+      const cx = toX(crate.x) - s / 2;
+      const cz = toZ(crate.z) - s / 2;
+      ctx.fillRect(cx, cz, s, s);
+    }
+  }, [mapData]);
+
+  return (
+    <canvas
+      ref={canvasRef}
+      width={200}
+      height={200}
+      className="w-full aspect-square rounded"
+    />
+  );
+}
+
+// ===========================================================================
+// Map Card (with live player count via presence)
+// ===========================================================================
+function MapCard({
+  map,
+  onSelect,
+}: {
+  map: { id: string; name: string; mapData: string };
+  onSelect: (mapId: string, mapData: MapData) => void;
+}) {
+  const room = db.room("game", map.id);
+  const { peers } = db.rooms.usePresence(room, {});
+  const playerCount = Object.keys(peers).length;
+  const parsedMapData: MapData = JSON.parse(map.mapData);
+
+  return (
+    <button
+      onClick={() => onSelect(map.id, parsedMapData)}
+      className="group relative bg-[#252525] hover:bg-[#2f2f2f] border border-[#3a3a3a] hover:border-amber-500/60 rounded transition-all duration-200 overflow-hidden text-left"
+    >
+      {/* Player count badge */}
+      <div className="absolute top-2 right-2 z-10 bg-black/70 px-2 py-0.5 rounded text-xs font-mono text-amber-400 flex items-center gap-1">
+        <span
+          className={`inline-block w-1.5 h-1.5 rounded-full ${playerCount > 0 ? "bg-green-400 animate-pulse" : "bg-gray-500"}`}
+        />
+        {playerCount}
+      </div>
+
+      {/* Mini preview */}
+      <div className="p-3 pb-0">
+        <MiniMapPreview mapData={parsedMapData} />
+      </div>
+
+      {/* Map name */}
+      <div className="p-3 pt-2">
+        <h3 className="font-mono text-sm text-white group-hover:text-amber-400 tracking-wide uppercase transition-colors">
+          {map.name}
+        </h3>
+        <p className="font-mono text-[10px] text-gray-500 mt-0.5">
+          {parsedMapData.arenaSize}x{parsedMapData.arenaSize} •{" "}
+          {parsedMapData.walls.length} walls •{" "}
+          {parsedMapData.crates.length} crates
+        </p>
+      </div>
+    </button>
+  );
+}
+
+// ===========================================================================
+// Map Select Lobby
+// ===========================================================================
+function MapSelect({
+  onSelect,
+}: {
+  onSelect: (mapId: string, mapData: MapData) => void;
+}) {
+  const { isLoading, error, data } = db.useQuery({ maps: {} });
+
+  return (
+    <div className="min-h-screen bg-[#1a1a1a] flex flex-col items-center justify-center p-8">
+      {/* Header */}
+      <div className="text-center mb-10">
+        <h1 className="text-5xl font-bold tracking-[0.3em] text-white font-mono">
+          46 STRIKE
+        </h1>
+        <div className="w-32 h-0.5 bg-amber-500 mx-auto mt-3" />
+        <p className="text-gray-500 text-sm font-mono mt-3 tracking-widest uppercase">
+          Select Map
+        </p>
+      </div>
+
+      {/* Loading / Error */}
+      {isLoading && (
+        <div className="text-gray-400 font-mono text-sm animate-pulse">
+          Loading maps...
+        </div>
+      )}
+      {error && (
+        <div className="text-red-400 font-mono text-sm">
+          Error loading maps: {error.message}
+        </div>
+      )}
+
+      {/* Map grid */}
+      {data && (
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-5 gap-4 max-w-6xl w-full">
+          {data.maps.map((map) => (
+            <MapCard key={map.id} map={map} onSelect={onSelect} />
+          ))}
+        </div>
+      )}
+
+      {/* Footer */}
+      <div className="mt-10 text-center">
+        <p className="text-gray-600 text-xs font-mono">
+          WASD Move • Mouse Aim • Left Click Shoot • Headshots 2x Damage
+        </p>
+      </div>
+    </div>
+  );
+}
+
+// ===========================================================================
+// Game Component (parameterized by map)
+// ===========================================================================
+function Game({
+  mapId,
+  mapData,
+  onBack,
+}: {
+  mapId: string;
+  mapData: MapData;
+  onBack: () => void;
+}) {
   const containerRef = useRef<HTMLDivElement>(null);
   const [locked, setLocked] = useState(false);
   const [kills, setKills] = useState(0);
   const [hitMarker, setHitMarker] = useState(false);
   const [myHp, setMyHp] = useState(MAX_HP);
   const [myAlive, setMyAlive] = useState(true);
-  const [killFeed, setKillFeed] = useState<{ id: number; headshot: boolean }[]>(
-    []
-  );
+  const [killFeed, setKillFeed] = useState<
+    { id: number; headshot: boolean }[]
+  >([]);
   const killIdRef = useRef(0);
 
   // Stable player identity
@@ -564,15 +943,21 @@ export default function Game() {
     () => PLAYER_COLORS[Math.floor(Math.random() * PLAYER_COLORS.length)]
   );
   const [myName] = useState(
-    () => `Player-${Math.random().toString(36).slice(2, 6).toUpperCase()}`
+    () =>
+      `Player-${Math.random().toString(36).slice(2, 6).toUpperCase()}`
   );
-  const [spawnX] = useState(() => randRange(-ARENA_HALF + 5, ARENA_HALF - 5));
-  const [spawnZ] = useState(() => randRange(-ARENA_HALF + 5, ARENA_HALF - 5));
+  const arenaHalf = mapData.arenaSize / 2;
+  const [spawnX] = useState(() =>
+    randRange(-arenaHalf + 5, arenaHalf - 5)
+  );
+  const [spawnZ] = useState(() =>
+    randRange(-arenaHalf + 5, arenaHalf - 5)
+  );
 
   // -------------------------------------------------------------------------
-  // Instant: room, presence, topics
+  // Instant: room scoped to mapId
   // -------------------------------------------------------------------------
-  const room = db.room("game", "main");
+  const room = db.room("game", mapId);
   const {
     peers,
     user: myPresence,
@@ -591,7 +976,7 @@ export default function Game() {
   const publishDamage = db.rooms.usePublishTopic(room, "damage");
   const publishShotFired = db.rooms.usePublishTopic(room, "shotFired");
 
-  // Refs for bridging React hooks ↔ Three.js game loop
+  // Refs for bridging React hooks <-> Three.js game loop
   const peersRef = useRef(peers);
   const publishPresenceRef = useRef(publishPresence);
   const publishDamageRef = useRef(publishDamage);
@@ -661,8 +1046,11 @@ export default function Game() {
 
     // Scene
     const scene = new THREE.Scene();
-    scene.background = new THREE.Color(0x7ec8e3);
-    scene.fog = new THREE.FogExp2(0x7ec8e3, 0.012);
+    scene.background = new THREE.Color(mapData.skyColor);
+    scene.fog = new THREE.FogExp2(
+      mapData.skyColor,
+      mapData.fogDensity ?? 0.012
+    );
     const camera = new THREE.PerspectiveCamera(
       80,
       window.innerWidth / window.innerHeight,
@@ -691,9 +1079,15 @@ export default function Game() {
     sun.shadow.camera.bottom = -40;
     scene.add(sun);
 
-    // Arena
+    // Arena (parameterized)
     const collidables: THREE.Box3[] = [];
-    buildArena(scene, collidables);
+    buildArena(scene, collidables, mapData);
+
+    // Validate initial spawn — teleport if stuck inside an obstacle
+    if (collidesAt(camera.position.x, camera.position.z, collidables)) {
+      const safe = randomSpawn(mapData.arenaSize, collidables);
+      camera.position.set(safe.x, PLAYER_HEIGHT, safe.z);
+    }
 
     // Gun + muzzle flash
     const gun = createGun(camera);
@@ -721,11 +1115,18 @@ export default function Game() {
       if (document.pointerLockElement !== renderer.domElement) return;
       yaw -= e.movementX * MOUSE_SENS;
       pitch -= e.movementY * MOUSE_SENS;
-      pitch = Math.max(-Math.PI / 2 + 0.01, Math.min(Math.PI / 2 - 0.01, pitch));
+      pitch = Math.max(
+        -Math.PI / 2 + 0.01,
+        Math.min(Math.PI / 2 - 0.01, pitch)
+      );
     }
     document.addEventListener("mousemove", onMouseMove);
-    function onKeyDown(e: KeyboardEvent) { keys[e.code] = true; }
-    function onKeyUp(e: KeyboardEvent) { keys[e.code] = false; }
+    function onKeyDown(e: KeyboardEvent) {
+      keys[e.code] = true;
+    }
+    function onKeyUp(e: KeyboardEvent) {
+      keys[e.code] = false;
+    }
     document.addEventListener("keydown", onKeyDown);
     document.addEventListener("keyup", onKeyUp);
 
@@ -781,7 +1182,8 @@ export default function Game() {
             const fid = killIdRef.current++;
             setKillFeed((f) => [...f, { id: fid, headshot }]);
             setTimeout(
-              () => setKillFeed((f) => f.filter((x) => x.id !== fid)),
+              () =>
+                setKillFeed((f) => f.filter((x) => x.id !== fid)),
               2000
             );
           }
@@ -793,7 +1195,9 @@ export default function Game() {
       if (e.button === 0) shoot();
     }
     document.addEventListener("mousedown", onMouseDown);
-    function onCtx(e: MouseEvent) { e.preventDefault(); }
+    function onCtx(e: MouseEvent) {
+      e.preventDefault();
+    }
     renderer.domElement.addEventListener("contextmenu", onCtx);
     function onResize() {
       camera.aspect = window.innerWidth / window.innerHeight;
@@ -826,7 +1230,7 @@ export default function Game() {
 
       // Respawn teleport
       if (respawnFlagRef.current) {
-        const sp = randomSpawn();
+        const sp = randomSpawn(mapData.arenaSize, collidables);
         camera.position.set(sp.x, PLAYER_HEIGHT, sp.z);
         respawnFlagRef.current = false;
       }
@@ -987,7 +1391,10 @@ export default function Game() {
 
     return () => {
       cancelAnimationFrame(animId);
-      document.removeEventListener("pointerlockchange", onPointerLockChange);
+      document.removeEventListener(
+        "pointerlockchange",
+        onPointerLockChange
+      );
       document.removeEventListener("mousemove", onMouseMove);
       document.removeEventListener("keydown", onKeyDown);
       document.removeEventListener("keyup", onKeyUp);
@@ -1091,7 +1498,11 @@ export default function Game() {
                 style={{
                   width: `${myHp}%`,
                   backgroundColor:
-                    myHp > 50 ? "#4f4" : myHp > 25 ? "#ff0" : "#f44",
+                    myHp > 50
+                      ? "#4f4"
+                      : myHp > 25
+                        ? "#ff0"
+                        : "#f44",
                 }}
               />
             </div>
@@ -1107,13 +1518,15 @@ export default function Game() {
         <div className="fixed inset-0 pointer-events-none z-25 flex items-center justify-center">
           <div className="absolute inset-0 bg-red-900/50" />
           <div className="relative text-center">
-            <h2 className="text-5xl font-bold text-red-400 mb-4">YOU DIED</h2>
+            <h2 className="text-5xl font-bold text-red-400 mb-4">
+              YOU DIED
+            </h2>
             <p className="text-white/80 text-lg">Respawning...</p>
           </div>
         </div>
       )}
 
-      {/* Start Screen */}
+      {/* Start Screen / Pause */}
       {!locked && (
         <div
           className="fixed inset-0 flex flex-col items-center justify-center bg-black/70 z-30 cursor-pointer"
@@ -1126,19 +1539,66 @@ export default function Game() {
           <h1 className="text-6xl font-bold tracking-widest text-white mb-2">
             46 STRIKE
           </h1>
-          <p className="text-gray-400 text-lg mb-2">MULTIPLAYER EDITION</p>
+          <p className="text-gray-400 text-lg mb-2">
+            MULTIPLAYER EDITION
+          </p>
           <p className="text-gray-500 text-sm mb-8">
             {playerCount} player{playerCount !== 1 ? "s" : ""} online
           </p>
-          <div className="text-white text-lg animate-pulse">Click to Play</div>
+          <div className="text-white text-lg animate-pulse">
+            Click to Play
+          </div>
           <div className="mt-8 text-gray-500 text-sm space-y-1 text-center">
             <p>WASD - Move</p>
             <p>Mouse - Aim</p>
             <p>Left Click - Shoot</p>
             <p>Headshots deal 2x damage</p>
           </div>
+          <button
+            onClick={(e) => {
+              e.stopPropagation();
+              onBack();
+            }}
+            className="mt-6 px-6 py-2 bg-amber-600 hover:bg-amber-500 text-black font-mono text-sm tracking-wider uppercase rounded transition-colors"
+          >
+            Back to Maps
+          </button>
         </div>
       )}
     </div>
   );
+}
+
+// ===========================================================================
+// Top-level App: routes between MapSelect and Game
+// ===========================================================================
+export default function App() {
+  const [selected, setSelected] = useState<{
+    mapId: string;
+    mapData: MapData;
+  } | null>(null);
+
+  const handleSelect = useCallback(
+    (mapId: string, mapData: MapData) => {
+      setSelected({ mapId, mapData });
+    },
+    []
+  );
+
+  const handleBack = useCallback(() => {
+    setSelected(null);
+  }, []);
+
+  if (selected) {
+    return (
+      <Game
+        key={selected.mapId}
+        mapId={selected.mapId}
+        mapData={selected.mapData}
+        onBack={handleBack}
+      />
+    );
+  }
+
+  return <MapSelect onSelect={handleSelect} />;
 }
