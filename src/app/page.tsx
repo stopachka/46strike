@@ -177,7 +177,100 @@ function createAudio() {
     o.stop(t + 0.2);
   }
 
-  return { ctx, playShoot, playHit, playKill, playDistantShot, playGotHit };
+  function playFootstep() {
+    resume();
+    const t = ctx.currentTime;
+    const o = ctx.createOscillator();
+    o.type = "triangle";
+    o.frequency.setValueAtTime(60 + Math.random() * 20, t);
+    o.frequency.exponentialRampToValueAtTime(30, t + 0.08);
+    const g = ctx.createGain();
+    g.gain.setValueAtTime(0.12, t);
+    g.gain.exponentialRampToValueAtTime(0.001, t + 0.1);
+    const lp = ctx.createBiquadFilter();
+    lp.type = "lowpass";
+    lp.frequency.value = 200;
+    o.connect(lp).connect(g).connect(ctx.destination);
+    o.start(t);
+    o.stop(t + 0.1);
+  }
+
+  return { ctx, playShoot, playHit, playKill, playDistantShot, playGotHit, playFootstep };
+}
+
+// ---------------------------------------------------------------------------
+// Lobby Audio
+// ---------------------------------------------------------------------------
+function createLobbyAudio() {
+  let ctx: AudioContext | null = null;
+  let drone: OscillatorNode | null = null;
+  let droneGain: GainNode | null = null;
+  let started = false;
+
+  function ensureCtx() {
+    if (!ctx) ctx = new AudioContext();
+    if (ctx.state === "suspended") ctx.resume();
+    return ctx;
+  }
+
+  function startDrone() {
+    if (started) return;
+    const c = ensureCtx();
+    drone = c.createOscillator();
+    drone.type = "sine";
+    drone.frequency.value = 55;
+    droneGain = c.createGain();
+    droneGain.gain.value = 0.04;
+    const lp = c.createBiquadFilter();
+    lp.type = "lowpass";
+    lp.frequency.value = 100;
+    drone.connect(lp).connect(droneGain).connect(c.destination);
+    drone.start();
+    started = true;
+  }
+
+  function playHoverBlip() {
+    const c = ensureCtx();
+    startDrone();
+    const t = c.currentTime;
+    const o = c.createOscillator();
+    o.type = "sine";
+    o.frequency.setValueAtTime(1200, t);
+    o.frequency.exponentialRampToValueAtTime(800, t + 0.04);
+    const g = c.createGain();
+    g.gain.setValueAtTime(0.06, t);
+    g.gain.exponentialRampToValueAtTime(0.001, t + 0.05);
+    o.connect(g).connect(c.destination);
+    o.start(t);
+    o.stop(t + 0.05);
+  }
+
+  function playSelectSound() {
+    const c = ensureCtx();
+    startDrone();
+    const t = c.currentTime;
+    [400, 600, 800].forEach((freq, i) => {
+      const o = c.createOscillator();
+      o.type = "square";
+      o.frequency.value = freq;
+      const g = c.createGain();
+      g.gain.setValueAtTime(0, t + i * 0.06);
+      g.gain.linearRampToValueAtTime(0.08, t + i * 0.06 + 0.01);
+      g.gain.exponentialRampToValueAtTime(0.001, t + i * 0.06 + 0.08);
+      o.connect(g).connect(c.destination);
+      o.start(t + i * 0.06);
+      o.stop(t + i * 0.06 + 0.08);
+    });
+  }
+
+  function stop() {
+    if (drone) { try { drone.stop(); } catch {} drone = null; }
+    if (droneGain) { droneGain.disconnect(); droneGain = null; }
+    if (ctx) { ctx.close(); ctx = null; }
+    started = false;
+  }
+
+  return { startDrone, playHoverBlip, playSelectSound, stop };
 }
 
 // ---------------------------------------------------------------------------
@@ -731,6 +824,138 @@ interface RemotePlayer extends PlayerModel, Explodable {
 }
 
 // ===========================================================================
+// Particle Background
+// ===========================================================================
+function ParticleBackground() {
+  const canvasRef = useRef<HTMLCanvasElement>(null);
+
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    const ctx = canvas.getContext("2d")!;
+    let animId = 0;
+
+    const particles: { x: number; y: number; vx: number; vy: number }[] = [];
+    const cv = canvas; // narrow for closures
+    function resize() {
+      cv.width = window.innerWidth;
+      cv.height = window.innerHeight;
+    }
+    resize();
+    window.addEventListener("resize", resize);
+
+    for (let i = 0; i < 60; i++) {
+      particles.push({
+        x: Math.random() * cv.width,
+        y: Math.random() * cv.height,
+        vx: (Math.random() - 0.5) * 0.4,
+        vy: (Math.random() - 0.5) * 0.4,
+      });
+    }
+
+    function draw() {
+      animId = requestAnimationFrame(draw);
+      ctx.clearRect(0, 0, cv.width, cv.height);
+
+      // Draw connecting lines
+      for (let i = 0; i < particles.length; i++) {
+        for (let j = i + 1; j < particles.length; j++) {
+          const dx = particles[i].x - particles[j].x;
+          const dy = particles[i].y - particles[j].y;
+          const dist = Math.sqrt(dx * dx + dy * dy);
+          if (dist < 150) {
+            ctx.strokeStyle = `rgba(245,158,11,${0.08 * (1 - dist / 150)})`;
+            ctx.lineWidth = 0.5;
+            ctx.beginPath();
+            ctx.moveTo(particles[i].x, particles[i].y);
+            ctx.lineTo(particles[j].x, particles[j].y);
+            ctx.stroke();
+          }
+        }
+      }
+
+      // Draw particles
+      for (const p of particles) {
+        p.x += p.vx;
+        p.y += p.vy;
+        if (p.x < 0) p.x = cv.width;
+        if (p.x > cv.width) p.x = 0;
+        if (p.y < 0) p.y = cv.height;
+        if (p.y > cv.height) p.y = 0;
+
+        ctx.fillStyle = "rgba(245,158,11,0.4)";
+        ctx.beginPath();
+        ctx.arc(p.x, p.y, 1.5, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    }
+    draw();
+
+    return () => {
+      cancelAnimationFrame(animId);
+      window.removeEventListener("resize", resize);
+    };
+  }, []);
+
+  return (
+    <canvas
+      ref={canvasRef}
+      className="fixed inset-0 pointer-events-none z-0"
+    />
+  );
+}
+
+// ===========================================================================
+// CRT Scanline Overlay
+// ===========================================================================
+function CRTOverlay() {
+  return (
+    <div
+      className="fixed inset-0 pointer-events-none z-[1]"
+      style={{
+        background:
+          "repeating-linear-gradient(0deg, rgba(0,0,0,0.06) 0px, rgba(0,0,0,0.06) 1px, transparent 1px, transparent 3px)",
+        animation: "scanline-scroll 0.3s linear infinite",
+      }}
+    />
+  );
+}
+
+// ===========================================================================
+// Typewriter Title
+// ===========================================================================
+function TypewriterTitle() {
+  const text = "46 STRIKE";
+  const [displayed, setDisplayed] = useState("");
+  const [showCursor, setShowCursor] = useState(true);
+
+  useEffect(() => {
+    let i = 0;
+    const interval = setInterval(() => {
+      i++;
+      setDisplayed(text.slice(0, i));
+      if (i >= text.length) clearInterval(interval);
+    }, 100);
+    return () => clearInterval(interval);
+  }, []);
+
+  useEffect(() => {
+    const blink = setInterval(() => setShowCursor((v) => !v), 500);
+    return () => clearInterval(blink);
+  }, []);
+
+  return (
+    <h1 className="text-5xl font-bold tracking-[0.3em] text-white font-mono">
+      {displayed}
+      <span
+        className="inline-block w-[3px] h-[1em] bg-amber-500 ml-1 align-middle"
+        style={{ opacity: showCursor ? 1 : 0 }}
+      />
+    </h1>
+  );
+}
+
+// ===========================================================================
 // Mini Map Preview (canvas-based top-down view for map cards)
 // ===========================================================================
 function MiniMapPreview({ mapData }: { mapData: MapData }) {
@@ -752,11 +977,10 @@ function MiniMapPreview({ mapData }: { mapData: MapData }) {
       return (z + half) * scale;
     }
 
-    // Background (floor)
+    // Draw static map
     ctx.fillStyle = `#${mapData.floorColor.toString(16).padStart(6, "0")}`;
     ctx.fillRect(0, 0, w, h);
 
-    // Grid lines
     ctx.strokeStyle = "rgba(255,255,255,0.06)";
     ctx.lineWidth = 0.5;
     const step = mapData.arenaSize / 10;
@@ -772,12 +996,10 @@ function MiniMapPreview({ mapData }: { mapData: MapData }) {
       ctx.stroke();
     }
 
-    // Boundary walls
     ctx.strokeStyle = `#${mapData.wallColor.toString(16).padStart(6, "0")}`;
     ctx.lineWidth = 2;
     ctx.strokeRect(1, 1, w - 2, h - 2);
 
-    // Walls
     ctx.fillStyle = `#${mapData.wallColor.toString(16).padStart(6, "0")}`;
     for (const wall of mapData.walls) {
       const wx = toX(wall.x) - (wall.w * scale) / 2;
@@ -785,7 +1007,6 @@ function MiniMapPreview({ mapData }: { mapData: MapData }) {
       ctx.fillRect(wx, wz, wall.w * scale, wall.d * scale);
     }
 
-    // Platforms
     ctx.fillStyle = "rgba(255,255,255,0.15)";
     for (const plat of mapData.platforms) {
       const px = toX(plat.x) - (plat.w * scale) / 2;
@@ -793,7 +1014,6 @@ function MiniMapPreview({ mapData }: { mapData: MapData }) {
       ctx.fillRect(px, pz, plat.w * scale, plat.d * scale);
     }
 
-    // Crates
     ctx.fillStyle = `#${mapData.crateColor.toString(16).padStart(6, "0")}`;
     for (const crate of mapData.crates) {
       const s = (crate.s ?? 1.5) * scale;
@@ -801,6 +1021,48 @@ function MiniMapPreview({ mapData }: { mapData: MapData }) {
       const cz = toZ(crate.z) - s / 2;
       ctx.fillRect(cx, cz, s, s);
     }
+
+    // Save static map as ImageData, then animate radar sweep
+    const staticImg = ctx.getImageData(0, 0, w, h);
+    let angle = 0;
+    let animId = 0;
+    const cx = w / 2;
+    const cy = h / 2;
+    const radius = Math.sqrt(cx * cx + cy * cy);
+
+    function drawRadar() {
+      animId = requestAnimationFrame(drawRadar);
+      ctx.putImageData(staticImg, 0, 0);
+
+      // Radar sweep line
+      angle += 0.02;
+      const endX = cx + Math.cos(angle) * radius;
+      const endY = cy + Math.sin(angle) * radius;
+
+      const grad = ctx.createLinearGradient(cx, cy, endX, endY);
+      grad.addColorStop(0, "rgba(0,255,0,0.5)");
+      grad.addColorStop(1, "rgba(0,255,0,0)");
+      ctx.strokeStyle = grad;
+      ctx.lineWidth = 1.5;
+      ctx.beginPath();
+      ctx.moveTo(cx, cy);
+      ctx.lineTo(endX, endY);
+      ctx.stroke();
+
+      // Faint trailing arc
+      ctx.beginPath();
+      ctx.moveTo(cx, cy);
+      ctx.arc(cx, cy, radius * 0.7, angle - 0.4, angle);
+      ctx.closePath();
+      const arcGrad = ctx.createConicGradient(angle - 0.4, cx, cy);
+      arcGrad.addColorStop(0, "rgba(0,255,0,0)");
+      arcGrad.addColorStop(1, "rgba(0,255,0,0.06)");
+      ctx.fillStyle = arcGrad;
+      ctx.fill();
+    }
+    drawRadar();
+
+    return () => cancelAnimationFrame(animId);
   }, [mapData]);
 
   return (
@@ -819,20 +1081,51 @@ function MiniMapPreview({ mapData }: { mapData: MapData }) {
 function MapCard({
   map,
   onSelect,
+  isMostActive,
+  lobbyAudio,
+  onPlayerCount,
 }: {
   map: { id: string; name: string; mapData: string };
   onSelect: (mapId: string, mapData: MapData) => void;
+  isMostActive: boolean;
+  lobbyAudio: ReturnType<typeof createLobbyAudio>;
+  onPlayerCount: (mapId: string, count: number) => void;
 }) {
   const room = db.room("game", map.id);
   const { peers } = db.rooms.usePresence(room, {});
   const playerCount = Object.keys(peers).length;
   const parsedMapData: MapData = JSON.parse(map.mapData);
 
+  useEffect(() => {
+    onPlayerCount(map.id, playerCount);
+  }, [playerCount, map.id, onPlayerCount]);
+
   return (
     <button
-      onClick={() => onSelect(map.id, parsedMapData)}
-      className="group relative bg-[#252525] hover:bg-[#2f2f2f] border border-[#3a3a3a] hover:border-amber-500/60 rounded transition-all duration-200 overflow-hidden text-left"
+      onClick={() => {
+        lobbyAudio.playSelectSound();
+        onSelect(map.id, parsedMapData);
+      }}
+      onMouseEnter={() => lobbyAudio.playHoverBlip()}
+      className={`group relative bg-[#252525] hover:bg-[#2f2f2f] border rounded overflow-hidden text-left
+        transition-all duration-200
+        hover:scale-[1.03] hover:shadow-[0_0_20px_rgba(245,158,11,0.25)]
+        ${isMostActive ? "border-amber-400/80 shadow-[0_0_15px_rgba(245,158,11,0.2)]" : "border-[#3a3a3a] hover:border-amber-500/60"}`}
     >
+      {/* HOT badge */}
+      {playerCount > 0 && (
+        <div className="absolute top-2 left-2 z-10 bg-gradient-to-r from-red-600 to-orange-500 px-2 py-0.5 rounded-full text-[10px] font-mono font-bold text-white uppercase tracking-wider">
+          HOT
+        </div>
+      )}
+
+      {/* MOST ACTIVE label */}
+      {isMostActive && playerCount > 0 && (
+        <div className="absolute top-0 left-0 right-0 z-10 bg-gradient-to-r from-amber-600/90 to-yellow-500/90 text-center py-0.5 text-[9px] font-mono font-bold text-black uppercase tracking-widest">
+          MOST ACTIVE
+        </div>
+      )}
+
       {/* Player count badge */}
       <div className="absolute top-2 right-2 z-10 bg-black/70 px-2 py-0.5 rounded text-xs font-mono text-amber-400 flex items-center gap-1">
         <span
@@ -870,43 +1163,118 @@ function MapSelect({
   onSelect: (mapId: string, mapData: MapData) => void;
 }) {
   const { isLoading, error, data } = db.useQuery({ maps: {} });
+  const [playerCounts, setPlayerCounts] = useState<Record<string, number>>({});
+  const [deploying, setDeploying] = useState<{ mapId: string; mapData: MapData; mapName: string } | null>(null);
+
+  const lobbyAudioRef = useRef<ReturnType<typeof createLobbyAudio> | null>(null);
+  if (!lobbyAudioRef.current) lobbyAudioRef.current = createLobbyAudio();
+  const lobbyAudio = lobbyAudioRef.current;
+
+  useEffect(() => {
+    return () => lobbyAudio.stop();
+  }, [lobbyAudio]);
+
+  const handlePlayerCount = useCallback((mapId: string, count: number) => {
+    setPlayerCounts((prev) => {
+      if (prev[mapId] === count) return prev;
+      return { ...prev, [mapId]: count };
+    });
+  }, []);
+
+  const handleSelect = useCallback(
+    (mapId: string, mapData: MapData) => {
+      const mapName = data?.maps.find((m) => m.id === mapId)?.name ?? "UNKNOWN";
+      setDeploying({ mapId, mapData, mapName });
+      setTimeout(() => {
+        lobbyAudio.stop();
+        onSelect(mapId, mapData);
+      }, 600);
+    },
+    [data, onSelect, lobbyAudio]
+  );
+
+  // Sort maps by player count (most active first)
+  const sortedMaps = data
+    ? [...data.maps].sort(
+        (a, b) => (playerCounts[b.id] ?? 0) - (playerCounts[a.id] ?? 0)
+      )
+    : [];
+
+  // Find most active map id
+  const mostActiveId =
+    sortedMaps.length > 0 && (playerCounts[sortedMaps[0].id] ?? 0) > 0
+      ? sortedMaps[0].id
+      : null;
+
+  const totalOnline = Object.values(playerCounts).reduce((a, b) => a + b, 0);
+
+  // Deploy transition overlay
+  if (deploying) {
+    return (
+      <div className="fixed inset-0 bg-black z-50 flex flex-col items-center justify-center">
+        <ParticleBackground />
+        <CRTOverlay />
+        <div className="relative z-10 text-center">
+          <h2 className="text-4xl font-bold font-mono text-amber-400 tracking-[0.2em] mb-4">
+            {deploying.mapName.toUpperCase()}
+          </h2>
+          <p className="text-lg font-mono text-amber-500/80 animate-pulse tracking-widest">
+            DEPLOYING...
+          </p>
+        </div>
+      </div>
+    );
+  }
 
   return (
-    <div className="min-h-screen bg-[#1a1a1a] flex flex-col items-center justify-center p-8">
+    <div className="min-h-screen bg-[#1a1a1a] flex flex-col items-center justify-center p-8 relative overflow-hidden">
+      <ParticleBackground />
+      <CRTOverlay />
+
       {/* Header */}
-      <div className="text-center mb-10">
-        <h1 className="text-5xl font-bold tracking-[0.3em] text-white font-mono">
-          46 STRIKE
-        </h1>
+      <div className="text-center mb-10 relative z-10">
+        <TypewriterTitle />
         <div className="w-32 h-0.5 bg-amber-500 mx-auto mt-3" />
         <p className="text-gray-500 text-sm font-mono mt-3 tracking-widest uppercase">
           Select Map
         </p>
+        {totalOnline > 0 && (
+          <p className="text-amber-400/70 text-xs font-mono mt-1">
+            {totalOnline} player{totalOnline !== 1 ? "s" : ""} online
+          </p>
+        )}
       </div>
 
       {/* Loading / Error */}
       {isLoading && (
-        <div className="text-gray-400 font-mono text-sm animate-pulse">
+        <div className="text-gray-400 font-mono text-sm animate-pulse relative z-10">
           Loading maps...
         </div>
       )}
       {error && (
-        <div className="text-red-400 font-mono text-sm">
+        <div className="text-red-400 font-mono text-sm relative z-10">
           Error loading maps: {error.message}
         </div>
       )}
 
       {/* Map grid */}
       {data && (
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-5 gap-4 max-w-6xl w-full">
-          {data.maps.map((map) => (
-            <MapCard key={map.id} map={map} onSelect={onSelect} />
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-5 gap-4 max-w-6xl w-full relative z-10">
+          {sortedMaps.map((map) => (
+            <MapCard
+              key={map.id}
+              map={map}
+              onSelect={handleSelect}
+              isMostActive={map.id === mostActiveId}
+              lobbyAudio={lobbyAudio}
+              onPlayerCount={handlePlayerCount}
+            />
           ))}
         </div>
       )}
 
       {/* Footer */}
-      <div className="mt-10 text-center">
+      <div className="mt-10 text-center relative z-10">
         <p className="text-gray-600 text-xs font-mono">
           WASD Move • Mouse Aim • Left Click Shoot • Headshots 2x Damage
         </p>
@@ -937,6 +1305,9 @@ function Game({
     { id: number; headshot: boolean }[]
   >([]);
   const killIdRef = useRef(0);
+  const [killStreak, setKillStreak] = useState<{ label: string; id: number } | null>(null);
+  const killStreakIdRef = useRef(0);
+  const killTimestampsRef = useRef<number[]>([]);
 
   // Stable player identity
   const [myColor] = useState(
@@ -1134,12 +1505,74 @@ function Game({
     const raycaster = new THREE.Raycaster();
     raycaster.far = 100;
 
+    // Fire rate cooldown
+    let lastShotTime = 0;
+
+    // Footstep timer
+    let stepTimer = 0;
+
+    // Bullet tracers
+    const tracers: { line: THREE.Line; age: number; maxAge: number }[] = [];
+
+    // Floating damage numbers
+    const dmgNumbers: { sprite: THREE.Sprite; age: number; vy: number }[] = [];
+
+    function createDamageNumber(
+      position: THREE.Vector3,
+      amount: number,
+      headshot: boolean
+    ) {
+      const canvas = document.createElement("canvas");
+      canvas.width = 128;
+      canvas.height = 48;
+      const c = canvas.getContext("2d")!;
+      c.font = "bold 32px monospace";
+      c.textAlign = "center";
+      c.textBaseline = "middle";
+      if (headshot) {
+        c.fillStyle = "#ff3333";
+        c.fillText(`+${amount} HEADSHOT!`, 64, 24);
+      } else {
+        c.fillStyle = "#ffdd00";
+        c.fillText(`+${amount}`, 64, 24);
+      }
+      const tex = new THREE.CanvasTexture(canvas);
+      const mat = new THREE.SpriteMaterial({
+        map: tex,
+        transparent: true,
+        depthTest: false,
+      });
+      const sprite = new THREE.Sprite(mat);
+      sprite.position.copy(position);
+      sprite.position.y += 2.2;
+      sprite.scale.set(1.5, 0.6, 1);
+      scene.add(sprite);
+      dmgNumbers.push({ sprite, age: 0, vy: 2.5 });
+    }
+
+    function createTracer(from: THREE.Vector3, to: THREE.Vector3) {
+      const geo = new THREE.BufferGeometry().setFromPoints([from, to]);
+      const mat = new THREE.LineBasicMaterial({
+        color: 0xffdd00,
+        transparent: true,
+        opacity: 0.8,
+      });
+      const line = new THREE.Line(geo, mat);
+      scene.add(line);
+      tracers.push({ line, age: 0, maxAge: 0.15 });
+    }
+
     function shoot() {
       if (document.pointerLockElement !== renderer.domElement) {
         renderer.domElement.requestPointerLock();
         return;
       }
       if (!myAliveRef.current) return;
+
+      // Fire rate cooldown
+      const now = performance.now();
+      if (now - lastShotTime < 250) return;
+      lastShotTime = now;
 
       audio.playShoot();
       publishShotFiredRef.current({});
@@ -1159,6 +1592,16 @@ function Game({
         }
       }
       const hits = raycaster.intersectObjects(hitTargets);
+
+      // Tracer: from gun tip to hit point or max range
+      const tracerFrom = camera.position.clone();
+      const tracerDir = raycaster.ray.direction.clone();
+      const tracerTo =
+        hits.length > 0
+          ? hits[0].point.clone()
+          : tracerFrom.clone().add(tracerDir.multiplyScalar(100));
+      createTracer(tracerFrom, tracerTo);
+
       if (hits.length > 0) {
         const obj = hits[0].object;
         const pid = meshOwner.get(obj);
@@ -1175,6 +1618,9 @@ function Game({
           setHitMarker(true);
           setTimeout(() => setHitMarker(false), 100);
 
+          // Floating damage number
+          createDamageNumber(hits[0].point, dmg, headshot);
+
           // Estimate kill from stale HP
           if (rp.hp - dmg <= 0) {
             audio.playKill();
@@ -1186,6 +1632,35 @@ function Game({
                 setKillFeed((f) => f.filter((x) => x.id !== fid)),
               2000
             );
+
+            // Kill streak tracking
+            const now2 = performance.now();
+            killTimestampsRef.current.push(now2);
+            killTimestampsRef.current = killTimestampsRef.current.filter(
+              (t) => now2 - t < 4000
+            );
+            const streakCount = killTimestampsRef.current.length;
+            if (streakCount >= 2) {
+              const labels = [
+                "",
+                "",
+                "DOUBLE KILL",
+                "TRIPLE KILL",
+                "ULTRA KILL",
+                "RAMPAGE",
+              ];
+              const label =
+                streakCount < labels.length
+                  ? labels[streakCount]
+                  : "GODLIKE";
+              const sid = killStreakIdRef.current++;
+              setKillStreak({ label, id: sid });
+              setTimeout(() => {
+                setKillStreak((cur) =>
+                  cur && cur.id === sid ? null : cur
+                );
+              }, 2000);
+            }
           }
         }
       }
@@ -1258,6 +1733,15 @@ function Game({
             camera.position.x = nx;
           if (!collidesAt(camera.position.x, nz, collidables))
             camera.position.z = nz;
+
+          // Footstep sounds
+          stepTimer += dt;
+          if (stepTimer >= 0.35) {
+            stepTimer = 0;
+            audio.playFootstep();
+          }
+        } else {
+          stepTimer = 0;
         }
       }
 
@@ -1385,6 +1869,40 @@ function Game({
         });
       }
 
+      // -------------------------------------------------------------------
+      // Update bullet tracers
+      // -------------------------------------------------------------------
+      for (let i = tracers.length - 1; i >= 0; i--) {
+        const tr = tracers[i];
+        tr.age += dt;
+        const opacity = 1 - tr.age / tr.maxAge;
+        (tr.line.material as THREE.LineBasicMaterial).opacity = Math.max(0, opacity);
+        if (tr.age >= tr.maxAge) {
+          scene.remove(tr.line);
+          tr.line.geometry.dispose();
+          (tr.line.material as THREE.LineBasicMaterial).dispose();
+          tracers.splice(i, 1);
+        }
+      }
+
+      // -------------------------------------------------------------------
+      // Update floating damage numbers
+      // -------------------------------------------------------------------
+      for (let i = dmgNumbers.length - 1; i >= 0; i--) {
+        const dn = dmgNumbers[i];
+        dn.age += dt;
+        dn.vy -= 3 * dt; // gravity
+        dn.sprite.position.y += dn.vy * dt;
+        const alpha = 1 - dn.age / 1.0;
+        (dn.sprite.material as THREE.SpriteMaterial).opacity = Math.max(0, alpha);
+        if (dn.age >= 1.0) {
+          scene.remove(dn.sprite);
+          (dn.sprite.material as THREE.SpriteMaterial).map?.dispose();
+          (dn.sprite.material as THREE.SpriteMaterial).dispose();
+          dmgNumbers.splice(i, 1);
+        }
+      }
+
       renderer.render(scene, camera);
     }
     gameLoop();
@@ -1401,6 +1919,16 @@ function Game({
       document.removeEventListener("mousedown", onMouseDown);
       renderer.domElement.removeEventListener("contextmenu", onCtx);
       window.removeEventListener("resize", onResize);
+      for (const tr of tracers) {
+        scene.remove(tr.line);
+        tr.line.geometry.dispose();
+        (tr.line.material as THREE.LineBasicMaterial).dispose();
+      }
+      for (const dn of dmgNumbers) {
+        scene.remove(dn.sprite);
+        (dn.sprite.material as THREE.SpriteMaterial).map?.dispose();
+        (dn.sprite.material as THREE.SpriteMaterial).dispose();
+      }
       renderer.dispose();
       container.removeChild(renderer.domElement);
       audio.ctx.close();
@@ -1509,6 +2037,22 @@ function Game({
             <div className="text-white text-xs font-mono text-center mt-1">
               {myHp} HP
             </div>
+          </div>
+        </div>
+      )}
+
+      {/* Kill streak announcement */}
+      {killStreak && locked && (
+        <div className="fixed inset-0 pointer-events-none z-20 flex items-center justify-center">
+          <div
+            className="text-center animate-pulse"
+            style={{
+              textShadow: "0 0 30px rgba(245,158,11,0.8), 0 0 60px rgba(245,158,11,0.4)",
+            }}
+          >
+            <span className="text-5xl font-bold font-mono text-amber-400 tracking-widest">
+              {killStreak.label}
+            </span>
           </div>
         </div>
       )}
