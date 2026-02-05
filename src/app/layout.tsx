@@ -13,8 +13,8 @@ const geistMono = Geist_Mono({
 });
 
 export const metadata: Metadata = {
-  title: 'Create Instant App',
-  description: 'Instant DB Starter App',
+  title: '46 Strike',
+  description: 'Browser-based FPS',
 };
 
 export default function RootLayout({

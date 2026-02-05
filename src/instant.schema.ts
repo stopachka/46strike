@@ -38,6 +38,25 @@ const _schema = i.schema({
     todos: {
       presence: i.entity({}),
     },
+    game: {
+      presence: i.entity({
+        x: i.number(),
+        z: i.number(),
+        yaw: i.number(),
+        hp: i.number(),
+        alive: i.boolean(),
+        color: i.number(),
+        name: i.string(),
+      }),
+      topics: {
+        damage: i.entity({
+          targetPeerId: i.string(),
+          amount: i.number(),
+          headshot: i.boolean(),
+        }),
+        shotFired: i.entity({}),
+      },
+    },
   },
 });
 
